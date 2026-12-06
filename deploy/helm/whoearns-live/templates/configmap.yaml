@@ -35,6 +35,7 @@ data:
   YELLOWSTONE_GRPC_X_TOKEN: {{ .Values.config.yellowstoneGrpcXToken | quote }}
   {{- end }}
   VALIDATORS_WATCH_LIST: {{ .Values.config.validatorsWatchList | quote }}
+  BLOCK_FEE_COLLECTORS: {{ .Values.config.blockFeeCollectors | default dict | toJson | quote }}
   EPOCH_WATCH_INTERVAL_MS: {{ .Values.config.epochWatchIntervalMs | quote }}
   SLOT_INGEST_INTERVAL_MS: {{ .Values.config.slotIngestIntervalMs | quote }}
   FEE_INGEST_INTERVAL_MS: {{ .Values.config.feeIngestIntervalMs | quote }}

@@ -19,7 +19,8 @@
 #     - dist/scripts/migrate.js
 #     - dist/storage/migrations/runner.js (+ SQL files copied alongside)
 
-ARG NODE_VERSION=22-alpine
+# Alpine 3.22 still packages PostgreSQL 16, matching existing PVCs.
+ARG NODE_VERSION=22-alpine3.22
 
 # -----------------------------------------------------------------------------
 # Stage 1: base — node + pnpm (via corepack).

@@ -7,9 +7,9 @@ import { closePool, createPool } from '../storage/db.js';
 import { BlockFetcher } from '../clients/block-fetcher.js';
 import { SolanaRpcClient } from '../clients/solana-rpc.js';
 import { TokenBucket } from '../clients/token-bucket.js';
-import type { RpcBlockReward, RpcLeaderSchedule } from '../clients/types.js';
+import type { RpcLeaderSchedule } from '../clients/types.js';
 import { EpochService } from '../services/epoch.service.js';
-import { FeeService } from '../services/fee.service.js';
+import { extractLeaderFees, FeeService } from '../services/fee.service.js';
 import { GrpcBlockSubscriber } from '../services/grpc-block-subscriber.service.js';
 import { SlotService } from '../services/slot.service.js';
 import { ValidatorService } from '../services/validator.service.js';
@@ -189,6 +189,7 @@ export async function startWorker(): Promise<void> {
   });
   const feeService = new FeeService({
     rpc,
+    blockFeeCollectors: config.BLOCK_FEE_COLLECTORS,
     ...(blockFetcher !== undefined ? { blockFetcher } : {}),
     statsRepo,
     processedBlocksRepo,
@@ -569,7 +570,6 @@ export async function startWorker(): Promise<void> {
             identities,
             leaderSchedule: leaderSchedule ?? {},
           });
-          grpcSubscriber?.setLeaderIdentities(leaderSlotGate.identities);
           logger.info(
             {
               epoch: leaderSlotGate.epoch,
@@ -587,7 +587,10 @@ export async function startWorker(): Promise<void> {
         grpcSubscriber = new GrpcBlockSubscriber({
           endpoint: grpcEndpoint,
           xToken: grpcXToken,
-          leaderIdentities: initialGate.identities,
+          shouldHandleSlot: (slot) => {
+            const gate = leaderSlotGate;
+            return gate === null || slot > gate.lastSlot || gate.slots.has(slot);
+          },
           logger,
           onBlock: async (block) => {
             let gate = leaderSlotGate;
@@ -599,18 +602,11 @@ export async function startWorker(): Promise<void> {
             const expectedLeader = gate.slots.get(block.slot);
             if (expectedLeader === undefined) return;
 
-            const rewardLeader = findFeeRewardLeader(block.rewards);
-            if (rewardLeader === null) {
+            const collector = config.BLOCK_FEE_COLLECTORS[expectedLeader];
+            if (extractLeaderFees(block.rewards, expectedLeader, collector) === 0n) {
               logger.debug(
                 { slot: block.slot, epoch: gate.epoch, expectedLeader },
-                'worker: gRPC watched leader slot has no Fee reward leader, polling will backfill',
-              );
-              return;
-            }
-            if (rewardLeader !== expectedLeader) {
-              logger.warn(
-                { slot: block.slot, epoch: gate.epoch, expectedLeader, rewardLeader },
-                'worker: gRPC leader reward does not match schedule, skipping block',
+                'worker: gRPC fee payout could not be attributed, polling will backfill',
               );
               return;
             }
@@ -716,11 +712,6 @@ export function buildLiveLeaderSlotGate(args: {
     identities,
     slots,
   };
-}
-
-export function findFeeRewardLeader(rewards: RpcBlockReward[] | null | undefined): string | null {
-  if (rewards === undefined || rewards === null) return null;
-  return rewards.find((r) => r.rewardType === 'Fee')?.pubkey ?? null;
 }
 
 /**

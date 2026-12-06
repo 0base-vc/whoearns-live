@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   buildLiveLeaderSlotGate,
-  findFeeRewardLeader,
   resolveYellowstoneCredentials,
 } from '../../../src/entrypoints/worker.js';
 
@@ -105,15 +104,5 @@ describe('gRPC live leader slot gate helpers', () => {
       [416_016_002, 'identity-a'],
       [416_016_001, 'identity-b'],
     ]);
-  });
-
-  it('extracts the Fee reward leader from normalised rewards', () => {
-    expect(
-      findFeeRewardLeader([
-        { pubkey: 'rent-account', lamports: 1, postBalance: 2, rewardType: 'Rent' },
-        { pubkey: 'leader', lamports: 3, postBalance: 4, rewardType: 'Fee' },
-      ]),
-    ).toBe('leader');
-    expect(findFeeRewardLeader(null)).toBeNull();
   });
 });

@@ -306,6 +306,8 @@ config:
   #
   # Override per deployment via `--set` or a local (gitignored) overlay.
   validatorsWatchList: ''
+  # Map leader identities to alternate collectors for 100% block revenue commission.
+  blockFeeCollectors: {}
   epochWatchIntervalMs: 30000
   slotIngestIntervalMs: 60000
   feeIngestIntervalMs: 30000
