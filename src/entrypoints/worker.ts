@@ -7,9 +7,9 @@ import { closePool, createPool } from '../storage/db.js';
 import { BlockFetcher } from '../clients/block-fetcher.js';
 import { SolanaRpcClient } from '../clients/solana-rpc.js';
 import { TokenBucket } from '../clients/token-bucket.js';
-import type { RpcBlockReward, RpcLeaderSchedule } from '../clients/types.js';
+import type { RpcLeaderSchedule } from '../clients/types.js';
 import { EpochService } from '../services/epoch.service.js';
-import { FeeService } from '../services/fee.service.js';
+import { extractLeaderFees, FeeService } from '../services/fee.service.js';
 import { GrpcBlockSubscriber } from '../services/grpc-block-subscriber.service.js';
 import { SlotService } from '../services/slot.service.js';
 import { ValidatorService } from '../services/validator.service.js';
@@ -189,6 +189,7 @@ export async function startWorker(): Promise<void> {
   });
   const feeService = new FeeService({
     rpc,
+    blockFeeCollectors: config.BLOCK_FEE_COLLECTORS,
     ...(blockFetcher !== undefined ? { blockFetcher } : {}),
     statsRepo,
     processedBlocksRepo,
@@ -569,7 +570,6 @@ export async function startWorker(): Promise<void> {
             identities,
             leaderSchedule: leaderSchedule ?? {},
           });
-          grpcSubscriber?.setLeaderIdentities(leaderSlotGate.identities);
           logger.info(
             {
               epoch: leaderSlotGate.epoch,
@@ -587,30 +587,26 @@ export async function startWorker(): Promise<void> {
         grpcSubscriber = new GrpcBlockSubscriber({
           endpoint: grpcEndpoint,
           xToken: grpcXToken,
-          leaderIdentities: initialGate.identities,
+          shouldHandleSlot: createLiveLeaderSlotFilter({
+            getGate: () => leaderSlotGate,
+            refreshGate: () => refreshLeaderSlotGate('slot-outside-current-gate'),
+            onRefreshError: (err) =>
+              logger.warn({ err }, 'worker: gRPC schedule refresh failed, polling will backfill'),
+            retryIntervalMs: config.FEE_INGEST_INTERVAL_MS,
+          }),
           logger,
           onBlock: async (block) => {
-            let gate = leaderSlotGate;
-            if (gate === null || block.slot > gate.lastSlot) {
-              gate = await refreshLeaderSlotGate('slot-outside-current-gate');
-            }
+            const gate = leaderSlotGate;
             if (gate === null || block.slot < gate.firstSlot || block.slot > gate.lastSlot) return;
 
             const expectedLeader = gate.slots.get(block.slot);
             if (expectedLeader === undefined) return;
 
-            const rewardLeader = findFeeRewardLeader(block.rewards);
-            if (rewardLeader === null) {
+            const collector = config.BLOCK_FEE_COLLECTORS[expectedLeader];
+            if (extractLeaderFees(block.rewards, expectedLeader, collector) === 0n) {
               logger.debug(
                 { slot: block.slot, epoch: gate.epoch, expectedLeader },
-                'worker: gRPC watched leader slot has no Fee reward leader, polling will backfill',
-              );
-              return;
-            }
-            if (rewardLeader !== expectedLeader) {
-              logger.warn(
-                { slot: block.slot, epoch: gate.epoch, expectedLeader, rewardLeader },
-                'worker: gRPC leader reward does not match schedule, skipping block',
+                'worker: gRPC fee payout could not be attributed, polling will backfill',
               );
               return;
             }
@@ -690,6 +686,37 @@ export async function startWorker(): Promise<void> {
   })();
 }
 
+/**
+ * Refresh once when the stream advances past the cached epoch. Polling fills
+ * any blocks received before that schedule is available.
+ */
+export function createLiveLeaderSlotFilter(args: {
+  getGate: () => LiveLeaderSlotGate | null;
+  refreshGate: () => Promise<LiveLeaderSlotGate>;
+  onRefreshError: (error: unknown) => void;
+  retryIntervalMs: number;
+}): (slot: Slot) => boolean {
+  let refreshing = false;
+  let retryAt = 0;
+  return (slot) => {
+    const gate = args.getGate();
+    if (gate !== null && slot <= gate.lastSlot) return gate.slots.has(slot);
+
+    const now = Date.now();
+    if (!refreshing && now >= retryAt) {
+      refreshing = true;
+      retryAt = now + args.retryIntervalMs;
+      void args
+        .refreshGate()
+        .catch(args.onRefreshError)
+        .finally(() => {
+          refreshing = false;
+        });
+    }
+    return false;
+  };
+}
+
 export function buildLiveLeaderSlotGate(args: {
   epoch: Epoch;
   firstSlot: Slot;
@@ -716,11 +743,6 @@ export function buildLiveLeaderSlotGate(args: {
     identities,
     slots,
   };
-}
-
-export function findFeeRewardLeader(rewards: RpcBlockReward[] | null | undefined): string | null {
-  if (rewards === undefined || rewards === null) return null;
-  return rewards.find((r) => r.rewardType === 'Fee')?.pubkey ?? null;
 }
 
 /**

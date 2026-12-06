@@ -34,6 +34,7 @@ export interface FeeServiceDeps {
   statsRepo: StatsRepository;
   processedBlocksRepo: ProcessedBlocksRepository;
   logger: Logger;
+  blockFeeCollectors?: Readonly<Record<string, string>>;
 }
 
 /** Cooperative bounds: finish and persist the current RPC batch before yielding. */
@@ -70,26 +71,26 @@ export interface IngestPendingBlocksResult {
 }
 
 /**
- * Sum the lamport rewards on a block that are attributed to `leaderIdentity`
- * as block fees. The leader-filter + rewardType-filter together prevent us
- * from mistakenly counting vote/rent rewards or rewards that landed in the
- * same block but belonged to a different account (e.g. the split paid to
- * the Stakepool program on a Jito-bundled block).
+ * The schedule identifies the leader. Fee entries identify the payout account.
+ * Keep the historical identity match and accept an explicitly configured
+ * collector when the block contains a single Fee payout. A split can include
+ * delegator revenue, so do not treat additional entries as operator income.
  */
 export function extractLeaderFees(
   rewards: RpcBlockReward[] | null | undefined,
   leaderIdentity: IdentityPubkey,
+  alternateCollector?: string,
 ): bigint {
-  if (!rewards || rewards.length === 0) return 0n;
-  let total = 0n;
-  for (const r of rewards) {
-    if (r.rewardType !== 'Fee') continue;
-    if (r.pubkey !== leaderIdentity) continue;
-    // `r.lamports` may arrive as number or string depending on RPC provider;
-    // `toLamports` accepts both and rejects non-integer / out-of-range input.
-    total += toLamports(r.lamports);
+  const fees = rewards?.filter((reward) => reward.rewardType === 'Fee') ?? [];
+  const onlyFee = fees.length === 1 ? fees[0] : undefined;
+  if (onlyFee !== undefined && onlyFee.pubkey === alternateCollector) {
+    return toLamports(onlyFee.lamports);
   }
-  return total;
+  return fees.reduce(
+    (total, reward) =>
+      total + (reward.pubkey === leaderIdentity ? toLamports(reward.lamports) : 0n),
+    0n,
+  );
 }
 
 /**
@@ -424,6 +425,7 @@ export class FeeService {
   private readonly statsRepo: StatsRepository;
   private readonly processedBlocksRepo: ProcessedBlocksRepository;
   private readonly logger: Logger;
+  private readonly blockFeeCollectors: Readonly<Record<string, string>>;
 
   constructor(deps: FeeServiceDeps) {
     this.rpc = deps.rpc;
@@ -431,6 +433,7 @@ export class FeeService {
     this.statsRepo = deps.statsRepo;
     this.processedBlocksRepo = deps.processedBlocksRepo;
     this.logger = deps.logger;
+    this.blockFeeCollectors = deps.blockFeeCollectors ?? {};
   }
 
   /**
@@ -579,7 +582,11 @@ export class FeeService {
             // correctly with priority/tips to equal what the operator
             // earned — the most intuitive interpretation for users
             // and the one vx.tools publishes.
-            const leaderFees = extractLeaderFees(block.rewards, identity);
+            const leaderFees = extractLeaderFees(
+              block.rewards,
+              identity,
+              this.blockFeeCollectors[identity],
+            );
             const analysis = analyzeBlockTransactions(block.transactions);
             const { income, slotFacts } = analysis;
             const leaderBase =
@@ -852,7 +859,11 @@ export class FeeService {
     rewards: RpcBlockReward[] | null | undefined;
     transactions: RpcFullTransactionEntry[] | undefined;
   }): Promise<boolean> {
-    const leaderFees = extractLeaderFees(args.rewards, args.leaderIdentity);
+    const leaderFees = extractLeaderFees(
+      args.rewards,
+      args.leaderIdentity,
+      this.blockFeeCollectors[args.leaderIdentity],
+    );
     const analysis = analyzeBlockTransactions(args.transactions);
     const { income, slotFacts } = analysis;
     // See `ingestPendingBlocks` for the derivation — `base_fees_lamports`

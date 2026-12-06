@@ -67,6 +67,7 @@ function makeConfig(): AppConfig {
     POSTGRES_URL: 'postgres://localhost/x',
     POSTGRES_POOL_SIZE: 10,
     POSTGRES_STATEMENT_TIMEOUT_MS: 10_000,
+    BLOCK_FEE_COLLECTORS: {},
     VALIDATORS_WATCH_LIST: { mode: 'explicit', votes: [] },
     EPOCH_WATCH_INTERVAL_MS: 30_000,
     SLOT_INGEST_INTERVAL_MS: 60_000,

@@ -9,7 +9,7 @@ const OTHER_IDENTITY = 'Other111111111111111111111111111111111111';
 function makeSubscriber(onBlock: (block: unknown) => void) {
   return new GrpcBlockSubscriber({
     endpoint: 'https://example.test',
-    leaderIdentities: [WATCHED_IDENTITY],
+    shouldHandleSlot: (slot) => slot === 123,
     onBlock,
     logger: pino({ level: 'silent' }),
   });
@@ -17,6 +17,7 @@ function makeSubscriber(onBlock: (block: unknown) => void) {
 
 function makeBlock(args: {
   leader?: string;
+  slot?: number;
   rewardType?: unknown;
   rewards?: SubscribeUpdateBlock['rewards'];
 }): SubscribeUpdateBlock {
@@ -34,7 +35,7 @@ function makeBlock(args: {
       } as unknown as SubscribeUpdateBlock['rewards']);
 
   return {
-    slot: 123,
+    slot: args.slot ?? 123,
     blockhash: 'blockhash',
     parentSlot: 122,
     blockHeight: { blockHeight: 456 },
@@ -69,21 +70,29 @@ describe('GrpcBlockSubscriber leader gate', () => {
     });
   });
 
-  it('drops blocks from non-watched leaders', async () => {
+  it('drops blocks outside the watched leader schedule', async () => {
+    const onBlock = vi.fn();
+    const subscriber = makeSubscriber(onBlock);
+
+    await handleBlockUpdate(
+      subscriber,
+      makeBlock({ slot: 124, leader: WATCHED_IDENTITY, rewardType: 1 }),
+    );
+
+    expect(onBlock).not.toHaveBeenCalled();
+  });
+
+  it('passes a watched slot whose fees go to a different collector', async () => {
     const onBlock = vi.fn();
     const subscriber = makeSubscriber(onBlock);
 
     await handleBlockUpdate(subscriber, makeBlock({ leader: OTHER_IDENTITY, rewardType: 1 }));
 
-    expect(onBlock).not.toHaveBeenCalled();
-  });
-
-  it('drops blocks whose leader cannot be derived', async () => {
-    const onBlock = vi.fn();
-    const subscriber = makeSubscriber(onBlock);
-
-    await handleBlockUpdate(subscriber, makeBlock({ rewards: undefined }));
-
-    expect(onBlock).not.toHaveBeenCalled();
+    expect(onBlock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        slot: 123,
+        rewards: [expect.objectContaining({ pubkey: OTHER_IDENTITY, rewardType: 'Fee' })],
+      }),
+    );
   });
 });

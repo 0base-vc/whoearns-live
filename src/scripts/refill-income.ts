@@ -244,7 +244,11 @@ async function main(): Promise<number> {
                   commitment: 'finalized',
                 });
                 if (block === null) return;
-                const leaderFees = extractLeaderFees(block.rewards, identity);
+                const leaderFees = extractLeaderFees(
+                  block.rewards,
+                  identity,
+                  cfg.BLOCK_FEE_COLLECTORS[identity],
+                );
                 const { income, slotFacts } = analyzeBlockTransactions(block.transactions);
                 // Derive leader's NET base share (rewards - priority).
                 // See `fee.service.ingestPendingBlocks` for the full

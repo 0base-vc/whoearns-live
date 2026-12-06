@@ -71,16 +71,8 @@ export interface GrpcBlockSubscriberOptions {
    * undefined is correct for publicnode and for self-hosted nodes.
    */
   xToken?: string | undefined;
-  /**
-   * Identity pubkeys (base58) whose blocks we want to receive. The
-   * Yellowstone `blocks.accountInclude` filter makes the server emit
-   * only blocks that TOUCH these accounts — typically that's every
-   * block if the set is large, because each block touches hundreds of
-   * accounts. A narrower filter isn't available at the server side,
-   * so we ALSO apply a leader-identity gate on our end before
-   * dispatching to the handler.
-   */
-  leaderIdentities: string[];
+  /** Filters finalized blocks by leader schedule before decoding transactions. */
+  shouldHandleSlot: (slot: number) => boolean;
   /** Invoked for every finalised block for a watched leader. */
   onBlock: (block: StreamedBlock) => Promise<void> | void;
   /**
@@ -114,12 +106,12 @@ export interface GrpcBlockSubscriberOptions {
  *   Blocks filter doesn't actually apply `accountInclude` to leader
  *   identity — it matches transaction-level accounts, not the block
  *   producer. So we set the filter broadly and post-filter in
- *   `handleBlock` by comparing against `leaderIdentities`.
+ *   `handleBlockUpdate` against the watched leader schedule.
  */
 export class GrpcBlockSubscriber {
   private readonly endpoint: string;
   private readonly xToken: string | undefined;
-  private readonly leaderIdentitySet: Set<string>;
+  private readonly shouldHandleSlot: (slot: number) => boolean;
   private readonly onBlock: (block: StreamedBlock) => Promise<void> | void;
   private readonly onDisconnect: ((err: unknown) => void) | undefined;
   private readonly logger: Logger;
@@ -131,7 +123,7 @@ export class GrpcBlockSubscriber {
   constructor(opts: GrpcBlockSubscriberOptions) {
     this.endpoint = opts.endpoint;
     this.xToken = opts.xToken;
-    this.leaderIdentitySet = new Set(opts.leaderIdentities);
+    this.shouldHandleSlot = opts.shouldHandleSlot;
     this.onBlock = opts.onBlock;
     this.onDisconnect = opts.onDisconnect;
     this.logger = opts.logger;
@@ -162,21 +154,8 @@ export class GrpcBlockSubscriber {
     }
   }
 
-  /**
-   * Update the watched leader identity set at runtime. Useful when a
-   * new validator gets tracked mid-epoch — we don't want to restart
-   * the whole subscription just to widen the post-filter.
-   */
-  setLeaderIdentities(identities: string[]): void {
-    this.leaderIdentitySet.clear();
-    for (const id of identities) this.leaderIdentitySet.add(id);
-  }
-
   private async connectAndSubscribe(): Promise<void> {
-    this.logger.info(
-      { endpoint: this.endpoint, watchCount: this.leaderIdentitySet.size },
-      'grpc-block-subscriber: connecting',
-    );
+    this.logger.info({ endpoint: this.endpoint }, 'grpc-block-subscriber: connecting');
     // `xToken` is `string | undefined`, and Client's constructor takes
     // `string | undefined` too — pass through directly. ChannelOptions
     // left empty = defaults (no TLS override, default timeouts).
@@ -260,21 +239,11 @@ export class GrpcBlockSubscriber {
   }
 
   private async handleBlockUpdate(block: SubscribeUpdateBlock): Promise<void> {
-    const leader = this.deriveLeaderIdentity(block);
-    // Post-filter: Yellowstone can't filter by leader identity
-    // server-side, so we drop blocks from validators we don't watch.
-    // Cost: one bs58 encode per block → cheap (<1ms).
-    if (leader === null) {
-      this.logger.debug(
-        { slot: block.slot },
-        'grpc-block-subscriber: block has no Fee reward leader, skipping (polling will backfill)',
-      );
-      return;
-    }
-    if (!this.leaderIdentitySet.has(leader)) return;
+    const slot = numberOrThrow(block.slot, 'slot');
+    if (!this.shouldHandleSlot(slot)) return;
 
     const normalised: StreamedBlock = {
-      slot: numberOrThrow(block.slot, 'slot'),
+      slot,
       blockhash: block.blockhash,
       parentSlot: numberOrZero(block.parentSlot),
       blockHeight: numberOrNull(block.blockHeight?.blockHeight),
@@ -314,27 +283,6 @@ export class GrpcBlockSubscriber {
     }
 
     await this.onBlock(normalised);
-  }
-
-  /**
-   * Yellowstone block updates don't carry a "leader identity" field
-   * directly; the leader is the signer of the block's first Fee
-   * reward (same definition `extractLeaderFees` already relies on).
-   * We peek at `rewards` to derive it without parsing transactions.
-   *
-   * Returns null when rewards are absent (happens for some historical
-   * blocks or when the endpoint's rewards support is partial). Caller
-   * treats null as "cannot prove this is watched" and skips it; the
-   * polling path will backfill any watched leader slot.
-   */
-  private deriveLeaderIdentity(block: SubscribeUpdateBlock): string | null {
-    if (block.rewards === undefined) return null;
-    for (const r of block.rewards.rewards) {
-      if (rewardTypeToString(r.rewardType) === 'Fee') {
-        return r.pubkey;
-      }
-    }
-    return null;
   }
 
   private normaliseRewards(block: SubscribeUpdateBlock): RpcBlockReward[] {

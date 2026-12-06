@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   buildLiveLeaderSlotGate,
-  findFeeRewardLeader,
+  createLiveLeaderSlotFilter,
   resolveYellowstoneCredentials,
 } from '../../../src/entrypoints/worker.js';
 
@@ -106,14 +106,49 @@ describe('gRPC live leader slot gate helpers', () => {
       [416_016_001, 'identity-b'],
     ]);
   });
+});
 
-  it('extracts the Fee reward leader from normalised rewards', () => {
-    expect(
-      findFeeRewardLeader([
-        { pubkey: 'rent-account', lamports: 1, postBalance: 2, rewardType: 'Rent' },
-        { pubkey: 'leader', lamports: 3, postBalance: 4, rewardType: 'Fee' },
-      ]),
-    ).toBe('leader');
-    expect(findFeeRewardLeader(null)).toBeNull();
+describe('createLiveLeaderSlotFilter', () => {
+  it('refreshes once across concurrent epoch boundary blocks and resumes scheduled slots', async () => {
+    let gate = buildLiveLeaderSlotGate({
+      epoch: 1,
+      firstSlot: 100,
+      lastSlot: 109,
+      identities: ['leader'],
+      leaderSchedule: { leader: [0] },
+    });
+    let finishRefresh!: () => void;
+    const refreshGate = vi.fn(async () => {
+      await new Promise<void>((resolve) => {
+        finishRefresh = resolve;
+      });
+      gate = buildLiveLeaderSlotGate({
+        epoch: 2,
+        firstSlot: 110,
+        lastSlot: 119,
+        identities: ['leader'],
+        leaderSchedule: { leader: [1] },
+      });
+      return gate;
+    });
+    const filter = createLiveLeaderSlotFilter({
+      getGate: () => gate,
+      refreshGate,
+      onRefreshError: vi.fn(),
+      retryIntervalMs: 30_000,
+    });
+
+    expect(filter(100)).toBe(true);
+    expect(filter(109)).toBe(false);
+    expect(filter(110)).toBe(false);
+    expect(filter(111)).toBe(false);
+    expect(filter(112)).toBe(false);
+    expect(refreshGate).toHaveBeenCalledTimes(1);
+    finishRefresh();
+    await refreshGate.mock.results[0]?.value;
+
+    expect(filter(100)).toBe(false);
+    expect(filter(111)).toBe(true);
+    expect(filter(112)).toBe(false);
   });
 });

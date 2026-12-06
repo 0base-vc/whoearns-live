@@ -211,6 +211,25 @@ export const ConfigSchema = z.object({
 
   VALIDATORS_WATCH_LIST: WatchListSchema,
 
+  /** Alternate collectors for leaders with 100% block revenue commission, keyed by identity. */
+  BLOCK_FEE_COLLECTORS: z
+    .string()
+    .default('{}')
+    .transform((raw, ctx): unknown => {
+      try {
+        return JSON.parse(raw);
+      } catch {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Expected a JSON object' });
+        return z.NEVER;
+      }
+    })
+    .pipe(
+      z.record(
+        z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/),
+        z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/),
+      ),
+    ),
+
   EPOCH_WATCH_INTERVAL_MS: PositiveInt.default(30_000),
   SLOT_INGEST_INTERVAL_MS: PositiveInt.default(60_000),
   FEE_INGEST_INTERVAL_MS: PositiveInt.default(30_000),

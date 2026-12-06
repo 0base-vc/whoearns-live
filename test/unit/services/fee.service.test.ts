@@ -40,6 +40,18 @@ describe('extractLeaderFees', () => {
     expect(fee).toBe(12_345_678n);
   });
 
+  it('accepts a sole fee payout to the scheduled leader’s configured collector', () => {
+    const rewards = [{ pubkey: IDENTITY_B, lamports: 42, postBalance: 42, rewardType: 'Fee' }];
+    expect(extractLeaderFees(rewards, IDENTITY_A)).toBe(0n);
+    expect(extractLeaderFees(rewards, IDENTITY_A, IDENTITY_B)).toBe(42n);
+  });
+
+  it('preserves identity income and ignores an additional payout to the alternate collector', () => {
+    expect(extractLeaderFees(blockWithFeesFixture.rewards, IDENTITY_A, IDENTITY_B)).toBe(
+      12_345_678n,
+    );
+  });
+
   it('ignores non-Fee rewards (e.g. Rent)', () => {
     const rewards = [
       { pubkey: IDENTITY_A, lamports: 100, postBalance: 0, rewardType: 'Rent' },
