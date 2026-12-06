@@ -587,16 +587,16 @@ export async function startWorker(): Promise<void> {
         grpcSubscriber = new GrpcBlockSubscriber({
           endpoint: grpcEndpoint,
           xToken: grpcXToken,
-          shouldHandleSlot: (slot) => {
-            const gate = leaderSlotGate;
-            return gate === null || slot > gate.lastSlot || gate.slots.has(slot);
-          },
+          shouldHandleSlot: createLiveLeaderSlotFilter({
+            getGate: () => leaderSlotGate,
+            refreshGate: () => refreshLeaderSlotGate('slot-outside-current-gate'),
+            onRefreshError: (err) =>
+              logger.warn({ err }, 'worker: gRPC schedule refresh failed, polling will backfill'),
+            retryIntervalMs: config.FEE_INGEST_INTERVAL_MS,
+          }),
           logger,
           onBlock: async (block) => {
-            let gate = leaderSlotGate;
-            if (gate === null || block.slot > gate.lastSlot) {
-              gate = await refreshLeaderSlotGate('slot-outside-current-gate');
-            }
+            const gate = leaderSlotGate;
             if (gate === null || block.slot < gate.firstSlot || block.slot > gate.lastSlot) return;
 
             const expectedLeader = gate.slots.get(block.slot);
@@ -684,6 +684,37 @@ export async function startWorker(): Promise<void> {
       logger.warn({ err }, 'worker: validator-info backfill failed (non-fatal)');
     }
   })();
+}
+
+/**
+ * Refresh once when the stream advances past the cached epoch. Polling fills
+ * any blocks received before that schedule is available.
+ */
+export function createLiveLeaderSlotFilter(args: {
+  getGate: () => LiveLeaderSlotGate | null;
+  refreshGate: () => Promise<LiveLeaderSlotGate>;
+  onRefreshError: (error: unknown) => void;
+  retryIntervalMs: number;
+}): (slot: Slot) => boolean {
+  let refreshing = false;
+  let retryAt = 0;
+  return (slot) => {
+    const gate = args.getGate();
+    if (gate !== null && slot <= gate.lastSlot) return gate.slots.has(slot);
+
+    const now = Date.now();
+    if (!refreshing && now >= retryAt) {
+      refreshing = true;
+      retryAt = now + args.retryIntervalMs;
+      void args
+        .refreshGate()
+        .catch(args.onRefreshError)
+        .finally(() => {
+          refreshing = false;
+        });
+    }
+    return false;
+  };
 }
 
 export function buildLiveLeaderSlotGate(args: {
